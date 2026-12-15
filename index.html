@@ -1,5 +1,4 @@
 <!doctype html>
-
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -167,7 +166,18 @@
     }
     .stage-wrap img { width: 100%; max-height: 32dvh; object-fit: contain; display: block; cursor: zoom-in; }
 
-    .tag-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 14px; }
+    .search-row { display: flex; gap: 6px; margin-bottom: 8px; }
+    .picked-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 9px; }
+    .picked-chip {
+      display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px;
+      background: linear-gradient(180deg, #ffdbe4 0%, var(--p) 100%);
+      border: 2px solid var(--w); box-shadow: 0 3px 0 var(--p-deep);
+      font-size: 0.78rem; font-weight: 700; color: var(--ink); cursor: pointer;
+    }
+    .tag-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 14px;
+      max-height: 36dvh; overflow-y: auto; padding: 2px 3px 6px 2px;
+    }
     .tag-btn {
       width: 100%; padding: 11px 10px; border-radius: 18px; border: 3px solid var(--w);
       background: linear-gradient(180deg, #ffffff 0%, #eff9ff 100%);
@@ -354,6 +364,13 @@
         <img id="stage-img" alt="Video Frames" />
       </div>
 
+      <div id="tag-tools" hidden>
+        <div class="search-row">
+          <input type="text" class="chat-inp" id="tag-search" placeholder="🔍 Filter all tags…" autocomplete="off" />
+          <button type="button" class="btn-tool" id="tag-clear" hidden>✕</button>
+        </div>
+        <div class="picked-bar" id="picked-bar" hidden></div>
+      </div>
       <div class="tag-grid" id="tag-grid"></div>
 
       <button type="button" class="go-btn" id="lock-btn" hidden>✓ Complete (Lock In)</button>
@@ -401,7 +418,7 @@
       if (/^[0-9a-f]{16}$/i.test(rawT)) cfg.sid = rawT.toLowerCase();
     }
 
-    let knownTurn = "", curState = null, picked = new Set(), locked = false, rttMs = 100, remMs = 0, lastTick = 0, seenEmotes = new Set(), lastChatHash = "";
+    let knownTurn = "", curState = null, picked = new Set(), locked = false, rttMs = 100, remMs = 0, lastTick = 0, seenEmotes = new Set(), lastChatHash = "", lastGridKey = "";
 
     (function initBgSpades() {
       const bg = $("bg");
@@ -554,8 +571,10 @@
           const curRound = (r.result && r.result.round) || r.round;
           if (gMode !== "beat_buzzer" || !curState || curRound !== (curState.result && curState.result.round)) {
             picked.clear();
+            if ($("tag-search")) $("tag-search").value = "";
           }
           locked = false;
+          lastGridKey = "";
         }
         curState = r;
         remMs = Math.max(0, (r.timer_remaining_ms || 0) - rttMs / 2);
@@ -572,17 +591,21 @@
       if (!curState || locked) return;
       locked = true;
       $("lock-btn").disabled = true;
+      lastGridKey = "";
       if (navigator.vibrate) navigator.vibrate(25);
       const u = `${cfg.relay}/api/mobile/play/${cfg.sid}/answer?player_id=${encodeURIComponent(cfg.pid || "p2")}&turn_id=${encodeURIComponent(curState.turn_id)}`;
       await fetch(u, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ choice }),
+        body: `{"choice":${choice.toString()}}`,
       }).catch(() => {});
-      if (curState.qType !== "beat_buzzer") {
+      if ((curState.qType || curState.mode) !== "beat_buzzer") {
         $("directive-txt").textContent = "Locked in ✓ Waiting for Host…";
       }
     }
+
+    $("tag-search").oninput = () => { $("tag-clear").hidden = !$("tag-search").value; render(); };
+    $("tag-clear").onclick = () => { $("tag-search").value = ""; $("tag-clear").hidden = true; render(); $("tag-search").focus(); };
 
     function render() {
       const r = curState;
@@ -609,41 +632,70 @@
       }
 
       $("directive-txt").textContent = r.question || r.prompt || "Select tags";
-      const G = $("tag-grid"), B = $("lock-btn"), V = $("reveal-card");
-      G.replaceChildren(); V.hidden = true; B.hidden = true;
-
+      const G = $("tag-grid"), B = $("lock-btn"), V = $("reveal-card"), T = $("tag-tools"), PB = $("picked-bar");
       const isDone = locked || (r.submitted_players && r.submitted_players.includes(cfg.pid || "p2")) || res.player_done;
 
       if (r.phase === "active") {
+        V.hidden = true;
+        T.hidden = false;
         const opts = r.options || [];
-        opts.forEach((tag, i) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "tag-btn" + (picked.has(i) ? " picked" : "");
-          b.textContent = tag;
-          if (gMode === "beat_buzzer") {
-            b.onclick = () => { b.classList.add("picked"); sendChoice(i + 1); };
+        const q = ($("tag-search").value || "").trim().toLowerCase();
+        const pickedKey = [...picked].sort((a, b) => a - b).join(",");
+        const gridKey = `${r.turn_id}|${r.phase}|${isDone}|${gMode}|${q}|${pickedKey}|${opts.length}`;
+
+        if (gridKey !== lastGridKey) {
+          lastGridKey = gridKey;
+          PB.replaceChildren();
+          if (gMode !== "beat_buzzer" && picked.size > 0) {
+            PB.hidden = false;
+            [...picked].forEach(idx => {
+              const chip = document.createElement("span");
+              chip.className = "picked-chip";
+              chip.textContent = `${opts[idx] || ""} ×`;
+              chip.onclick = () => { if (!isDone) { picked.delete(idx); render(); } };
+              PB.append(chip);
+            });
           } else {
-            b.onclick = () => {
-              if (isDone) return;
-              picked.has(i) ? picked.delete(i) : picked.add(i);
-              render();
-            };
+            PB.hidden = true;
           }
-          G.append(b);
-        });
+
+          G.replaceChildren();
+          opts.forEach((tag, i) => {
+            if (q && !tag.toLowerCase().includes(q)) return;
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "tag-btn" + (picked.has(i) ? " picked" : "");
+            b.textContent = tag;
+            if (gMode === "beat_buzzer") {
+              b.onclick = () => { b.classList.add("picked"); sendChoice(i + 1); };
+            } else {
+              b.onclick = () => {
+                if (isDone) return;
+                picked.has(i) ? picked.delete(i) : picked.add(i);
+                render();
+              };
+            }
+            G.append(b);
+          });
+        }
 
         if (gMode !== "beat_buzzer") {
           B.hidden = false;
           B.disabled = isDone;
-          B.textContent = isDone ? "✓ Locked In (Waiting Host)" : "✓ Complete (Lock In)";
+          B.textContent = isDone ? "✓ Locked In (Waiting Host)" : `✓ Complete (${picked.size} selected)`;
           B.onclick = () => {
-            let mask = 0;
-            picked.forEach(i => { mask |= (1 << i); });
-            sendChoice(mask === 0 ? (1 << opts.length) : mask);
+            let mask = 0n;
+            picked.forEach(i => { mask |= (1n << BigInt(i)); });
+            sendChoice(mask === 0n ? (1n << BigInt(opts.length)) : mask);
           };
+        } else {
+          B.hidden = true;
         }
       } else if (r.phase === "evaluating" && (res.reveal || r.reveal)) {
+        T.hidden = true;
+        B.hidden = true;
+        G.replaceChildren();
+        lastGridKey = "";
         const rv = res.reveal || r.reveal;
         V.hidden = false;
         const matches = rv.matches || [];
